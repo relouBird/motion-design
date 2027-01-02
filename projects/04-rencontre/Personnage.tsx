@@ -1,19 +1,16 @@
-import React, { useEffect, useLayoutEffect, useMemo, useRef } from "react";
-import { useCurrentFrame, useVideoConfig } from "remotion";
-import { ThreeCanvas } from "@remotion/three";
-import { useThree } from "@react-three/fiber";
+import React, { useEffect, useMemo } from "react";
 import * as THREE from "three";
 
 // ---------------- Cycle de marche (mètres) ----------------
-const CYCLE = 30; // images pour 2 pas
 const APPUI = 0.6;
 const FOULEE = 0.6;
-const VITESSE = FOULEE / (APPUI * CYCLE); // m/image, sans glissement
 const CUISSE = 0.45;
 const TIBIA = 0.43;
 const CHEVILLE = 0.092; // hauteur cheville, pied à plat
+export const CYCLE = 30; // images pour 2 pas
+export const VITESSE = FOULEE / (APPUI * CYCLE); // m/image, sans glissement
 
-const C = {
+export const COULEURS_BASE = {
   peau: "#c98a62",
   levre: "#9c5a4c",
   cheveux: "#1f1612",
@@ -22,6 +19,7 @@ const C = {
   chaussure: "#e9e4da",
   semelle: "#3a3530",
 };
+export type Couleurs = typeof COULEURS_BASE;
 
 const v = (x: number, y: number, z = 0) => new THREE.Vector3(x, y, z);
 const lisse = (t: number) => t * t * (3 - 2 * t);
@@ -118,7 +116,7 @@ const Forme = ({
   const geo = useMemo(() => loft(pts, r), [pts, r]);
   useEffect(() => () => geo.dispose(), [geo]);
   return (
-    <mesh geometry={geo} castShadow receiveShadow>
+    <mesh geometry={geo} castShadow>
       <Mat color={color} rough={rough} />
     </mesh>
   );
@@ -130,14 +128,16 @@ const Boule = ({
   color,
   rz = 0,
   rough,
+  ombre = true,
 }: {
+  ombre?: boolean;
   p: [number, number, number];
   s: [number, number, number];
   color: string;
   rz?: number;
   rough?: number;
 }) => (
-  <mesh position={p} scale={s} rotation={[0, 0, rz]} castShadow>
+  <mesh position={p} scale={s} rotation={[0, 0, rz]} castShadow={ombre}>
     <sphereGeometry args={[1, 24, 18]} />
     <Mat color={color} rough={rough} />
   </mesh>
@@ -185,10 +185,26 @@ const R_JAMBE: R[] = [
   [0.047, 0.047],
 ];
 
-const Jambe = ({ p, hy, cote }: { p: number; hy: number; cote: number }) => {
+const Jambe = ({
+  p,
+  hy,
+  cote,
+  gain,
+  couleurs,
+}: {
+  p: number;
+  hy: number;
+  cote: number;
+  gain: number;
+  couleurs: Couleurs;
+}) => {
   const f = pied(p % 1);
+  // gain : 1 = marche complète, 0 = position debout (pieds à plat sous la hanche)
+  const fx = f.x * gain;
+  const fy = THREE.MathUtils.lerp(CHEVILLE, f.y, gain);
+  const fa = f.a * gain;
   const H = v(0, hy, cote * 0.092);
-  const A = v(f.x, f.y, cote * 0.085);
+  const A = v(fx, fy, cote * 0.085);
   const dx = A.x - H.x;
   const dy = A.y - H.y;
   const d = Math.min(Math.hypot(dx, dy), CUISSE + TIBIA - 0.002);
@@ -211,15 +227,15 @@ const Jambe = ({ p, hy, cote }: { p: number; hy: number; cote: number }) => {
 
   return (
     <>
-      <Forme pts={pts} r={R_JAMBE} color={C.pantalon} />
-      <group position={A} rotation={[0, 0, f.a]}>
+      <Forme pts={pts} r={R_JAMBE} color={couleurs.pantalon} />
+      <group position={A} rotation={[0, 0, fa]}>
         <Forme
           pts={CHAUSSURE}
           r={R_CHAUSSURE}
-          color={C.chaussure}
+          color={couleurs.chaussure}
           rough={0.5}
         />
-        <Forme pts={SEMELLE} r={R_SEMELLE} color={C.semelle} />
+        <Forme pts={SEMELLE} r={R_SEMELLE} color={couleurs.semelle} />
       </group>
     </>
   );
@@ -255,29 +271,44 @@ const R_BRAS: R[] = [
   [0.031, 0.029],
 ];
 
-const Bras = ({ p, cote }: { p: number; cote: number }) => {
-  const a = -0.36 * Math.cos(2 * Math.PI * p);
-  const b = a + 0.25 + 0.3 * Math.max(a, 0);
-  const E = v(0.02, 0.47, cote * 0.195);
-  const K = v(E.x + Math.sin(a) * 0.3, E.y - Math.cos(a) * 0.3, cote * 0.235);
-  const P = v(K.x + Math.sin(b) * 0.26, K.y - Math.cos(b) * 0.26, cote * 0.24);
+const Bras = ({
+  E,
+  K,
+  P,
+  cote,
+  couleurs,
+}: {
+  E: THREE.Vector3;
+  K: THREE.Vector3;
+  P: THREE.Vector3;
+  cote: number;
+  couleurs: Couleurs;
+}) => {
   const pts = [E, E.clone().lerp(K, 0.5), K, K.clone().lerp(P, 0.4), P];
-
+  // main orientée en 3D : paume contre le dos (base orthonormée sur l'avant-bras)
+  const dir = P.clone().sub(K).normalize();
+  const y = dir.clone().negate();
+  const t = lisse(Math.min(1, Math.abs(dir.z) * 1.5));
+  const z = v(t, 0, 1 - t);
+  z.addScaledVector(y, -z.dot(y)).normalize();
+  const q = new THREE.Quaternion().setFromRotationMatrix(
+    new THREE.Matrix4().makeBasis(y.clone().cross(z), y, z),
+  );
   return (
     <>
-      <Forme pts={pts} r={R_BRAS} color={C.pull} />
-      <group position={P} rotation={[0, 0, b]}>
-        <Boule p={[0, -0.042, 0]} s={[0.032, 0.048, 0.019]} color={C.peau} />
+      <Forme pts={pts} r={R_BRAS} color={couleurs.pull} />
+      <group position={P} quaternion={q}>
+        <Boule p={[0, -0.042, 0]} s={[0.032, 0.048, 0.019]} color={couleurs.peau} />
         <Boule
           p={[0.004, -0.088, 0]}
           s={[0.026, 0.04, 0.016]}
-          color={C.peau}
+          color={couleurs.peau}
           rz={0.15}
         />
         <Boule
           p={[0.03, -0.045, -cote * 0.008]}
           s={[0.011, 0.032, 0.011]}
-          color={C.peau}
+          color={couleurs.peau}
           rz={0.55}
         />
       </group>
@@ -310,16 +341,22 @@ const crane = (echelle: number, cheveux: boolean) => {
   return g;
 };
 
-const Tete = () => {
+const Tete = ({
+  couleurs,
+  penche = [0, 0, 0],
+}: {
+  couleurs: Couleurs;
+  penche?: [number, number, number];
+}) => {
   const visage = useMemo(() => crane(1, false), []);
   const chevelure = useMemo(() => crane(1.075, true), []);
   return (
-    <group position={[0.045, 0.745, 0]}>
-      <mesh geometry={visage} castShadow receiveShadow>
-        <Mat color={C.peau} rough={0.6} />
+    <group position={[0.045, 0.745, 0]} rotation={penche}>
+      <mesh geometry={visage} castShadow>
+        <Mat color={couleurs.peau} rough={0.6} />
       </mesh>
       <mesh geometry={chevelure} castShadow>
-        <Mat color={C.cheveux} rough={0.95} />
+        <Mat color={couleurs.cheveux} rough={0.95} />
       </mesh>
       {[-1, 1].map((s) => (
         <group key={s}>
@@ -338,12 +375,12 @@ const Tete = () => {
           <Boule
             p={[0.102, 0.033, s * 0.036]}
             s={[0.006, 0.0045, 0.022]}
-            color={C.cheveux}
+            color={couleurs.cheveux}
           />
           <Boule
             p={[-0.008, -0.005, s * 0.096]}
             s={[0.018, 0.03, 0.01]}
-            color={C.peau}
+            color={couleurs.peau}
           />
         </group>
       ))}
@@ -351,12 +388,12 @@ const Tete = () => {
         p={[0.109, -0.018, 0]}
         s={[0.018, 0.028, 0.013]}
         rz={0.3}
-        color={C.peau}
+        color={couleurs.peau}
       />
       <Boule
         p={[0.102, -0.056, 0]}
         s={[0.006, 0.007, 0.026]}
-        color={C.levre}
+        color={couleurs.levre}
         rough={0.45}
       />
     </group>
@@ -393,146 +430,142 @@ const R_COU: R[] = [
   [0.045, 0.045],
 ];
 
-const Marcheur = ({ frame }: { frame: number }) => {
-  const p = (frame % CYCLE) / CYCLE;
-  const hy = 0.925 - 0.02 * Math.cos(4 * Math.PI * p); // haut en milieu d'appui
+// Bras en marche (balancier naturel)
+const brasMarcher = (p: number, cote: number) => {
+  const a = -0.36 * Math.cos(2 * Math.PI * p);
+  const b = a + 0.25 + 0.3 * Math.max(a, 0);
+  const E = v(0.02, 0.47, cote * 0.195);
+  const K = v(E.x + Math.sin(a) * 0.3, E.y - Math.cos(a) * 0.3, cote * 0.235);
+  const P = v(K.x + Math.sin(b) * 0.26, K.y - Math.cos(b) * 0.26, cote * 0.24);
+  return { E, K, P };
+};
+
+// Bras d'étreinte : un bras par-dessus l'épaule, un bras à la taille,
+// mains posées dans le dos de l'autre
+const mainEtreinte = (cote: number) =>
+  cote > 0 ? v(0.43, 0.4, -0.01) : v(0.41, 0.19, -0.13);
+
+// Coude à longueurs d'os constantes, poussé vers le bas/extérieur
+const coude = (E: THREE.Vector3, P: THREE.Vector3, cote: number) => {
+  const n = P.clone().sub(E);
+  const d = Math.min(n.length(), 0.558);
+  n.normalize();
+  const a = (0.3 ** 2 - 0.26 ** 2 + d ** 2) / (2 * d);
+  const h = Math.sqrt(Math.max(0, 0.3 ** 2 - a ** 2));
+  const pole = v(0, -0.25, cote);
+  pole.addScaledVector(n, -pole.dot(n)).normalize();
+  return E.clone().addScaledVector(n, a).addScaledVector(pole, h);
+};
+
+export type PersonnageProps = {
+  p: number; // phase de marche (0..1)
+  gain: number; // 1 = marche complète, 0 = immobile
+  etreinte: number; // 0 = bras de marche, 1 = étreinte
+  x: number; // position racine (m)
+  z?: number;
+  cap?: number; // yaw (0 face +x, π face −x)
+  penche?: [number, number, number];
+  couleurs: Couleurs;
+};
+
+export const Personnage = ({
+  p,
+  gain,
+  etreinte,
+  x,
+  z = 0,
+  cap = 0,
+  penche = [0, 0, 0],
+  couleurs,
+}: PersonnageProps) => {
+  const hy = 0.925 - 0.02 * Math.cos(4 * Math.PI * p) * gain;
   const c = Math.cos(2 * Math.PI * p);
+  const cotes = [1, -1] as const;
+
+  const bras = (cote: number) => {
+    const m = brasMarcher(p, cote);
+    if (etreinte === 0) return m;
+    const ouverture = Math.sin(Math.PI * etreinte);
+    const P = m.P.clone().lerp(mainEtreinte(cote), etreinte);
+    P.y += 0.05 * ouverture;
+    P.z += cote * 0.22 * ouverture;
+    const K = m.K.clone().lerp(
+      coude(m.E, P, cote),
+      lisse(Math.min(1, etreinte * 3)),
+    );
+    return { E: m.E, K, P };
+  };
 
   return (
-    <group position={[frame * VITESSE, 0, 0.018 * Math.sin(2 * Math.PI * p)]}>
-      <Jambe p={p} hy={hy} cote={1} />
-      <Jambe p={p + 0.5} hy={hy} cote={-1} />
+    <group position={[x, 0, z]} rotation={[0, cap, 0]}>
+      <Contact p={[0, 0.006, 0]} taille={[0.9, 0.55]} opacite={0.28} />
+      <Jambe p={p} hy={hy} cote={1} gain={gain} couleurs={couleurs} />
+      <Jambe p={p + 0.5} hy={hy} cote={-1} gain={gain} couleurs={couleurs} />
       <group position={[0, hy, 0]}>
-        <group rotation={[0, 0.06 * c, 0]}>
-          <Forme pts={BASSIN} r={R_BASSIN} color={C.pantalon} />
+        <group rotation={[0, 0.06 * c * gain, 0]}>
+          <Forme pts={BASSIN} r={R_BASSIN} color={couleurs.pantalon} />
         </group>
         {/* les épaules tournent à l'opposé du bassin */}
-        <group rotation={[0, -0.09 * c, -0.02]}>
-          <Forme pts={TORSE} r={R_TORSE} color={C.pull} />
-          <Forme pts={COU} r={R_COU} color={C.peau} rough={0.6} />
-          <Tete />
-          <Bras p={p} cote={1} />
-          <Bras p={p + 0.5} cote={-1} />
+        <group rotation={[0, -0.09 * c * gain, -0.02]}>
+          <Forme pts={TORSE} r={R_TORSE} color={couleurs.pull} />
+          <Forme pts={COU} r={R_COU} color={couleurs.peau} rough={0.6} />
+          <group position={[0, 0, 0.04 * etreinte]}>
+            <Tete couleurs={couleurs} penche={penche} />
+          </group>
+          {cotes.map((cote) => {
+            const b = bras(cote);
+            return (
+              <Bras
+                key={cote}
+                E={b.E}
+                K={b.K}
+                P={b.P}
+                cote={cote}
+                couleurs={couleurs}
+              />
+            );
+          })}
         </group>
       </group>
     </group>
   );
 };
 
-// ---------------- Caméra et lumière, pilotées par l'image courante ----------------
-const Suivi = ({ frame, fps }: { frame: number; fps: number }) => {
-  const camera = useThree((s) => s.camera);
-  const soleil = useRef<THREE.DirectionalLight>(null);
-  const x = frame * VITESSE;
+// ---------------- Ombres de contact ----------------
+const HALO = (() => {
+  const n = 64;
+  const d = new Uint8Array(n * n * 4);
+  for (let i = 0; i < n * n; i++) {
+    const r =
+      Math.hypot((i % n) / (n - 1) - 0.5, Math.floor(i / n) / (n - 1) - 0.5) *
+      2;
+    d[i * 4 + 3] = Math.round(255 * lisse(Math.max(0, 1 - r)));
+  }
+  const t = new THREE.DataTexture(d, n, n);
+  t.magFilter = THREE.LinearFilter;
+  t.minFilter = THREE.LinearFilter;
+  t.needsUpdate = true;
+  return t;
+})();
 
-  useLayoutEffect(() => {
-    const t = 0.95 - (frame / fps) * 0.12; // de 3/4 face vers le profil
-    camera.position.set(x + Math.sin(t) * 3.7, 1.35, Math.cos(t) * 3.7);
-    camera.lookAt(x, 0.98, 0);
-    const l = soleil.current;
-    if (l) {
-      l.position.set(x + 3, 5, 3);
-      l.target.position.set(x, 0.8, 0);
-      l.target.updateMatrixWorld();
-    }
-  }, [camera, frame, fps, x]);
-
-  return (
-    <directionalLight
-      ref={soleil}
-      color="#ffe6c4"
-      intensity={2.4}
-      castShadow
-      shadow-mapSize={[2048, 2048]}
-      shadow-camera-left={-2.5}
-      shadow-camera-right={2.5}
-      shadow-camera-top={2.5}
-      shadow-camera-bottom={-2.5}
-      shadow-bias={-0.0002}
-      shadow-normalBias={0.02}
+const Contact = ({
+  p,
+  taille,
+  opacite,
+}: {
+  p: [number, number, number];
+  taille: [number, number];
+  opacite: number;
+}) => (
+  <mesh position={p} rotation-x={-Math.PI / 2}>
+    <planeGeometry args={taille} />
+    <meshBasicMaterial
+      map={HALO}
+      transparent
+      opacity={opacite}
+      depthWrite={false}
     />
-  );
-};
-
-// ---------------- Décor ----------------
-const Decor = () => (
-  <>
-    <mesh rotation-x={-Math.PI / 2} receiveShadow position={[0, -0.004, 0]}>
-      <planeGeometry args={[200, 100]} />
-      <Mat color="#8fa878" rough={1} />
-    </mesh>
-    <mesh rotation-x={-Math.PI / 2} receiveShadow>
-      <planeGeometry args={[200, 2]} />
-      <Mat color="#cfc6b8" rough={0.95} />
-    </mesh>
-    {/* joints du trottoir : repère visuel de l'avancée */}
-    {Array.from({ length: 80 }, (_, i) => (
-      <mesh
-        key={i}
-        rotation-x={-Math.PI / 2}
-        position={[i * 0.8 - 16, 0.001, 0]}
-      >
-        <planeGeometry args={[0.015, 2]} />
-        <Mat color="#a89f92" rough={1} />
-      </mesh>
-    ))}
-    {Array.from({ length: 20 }, (_, i) => (
-      <group
-        key={i}
-        position={[i * 2.6 - 14, 0, i % 2 ? -3.2 : -4.6]}
-        scale={0.85 + (i % 3) * 0.15}
-      >
-        <mesh position={[0, 0.6, 0]} castShadow>
-          <cylinderGeometry args={[0.07, 0.11, 1.2, 10]} />
-          <Mat color="#6d5039" />
-        </mesh>
-        <Boule
-          p={[0, 1.6, 0]}
-          s={[0.65, 0.75, 0.65]}
-          color="#4f7d4a"
-          rough={0.9}
-        />
-        <Boule
-          p={[0.35, 1.35, 0.15]}
-          s={[0.45, 0.45, 0.45]}
-          color="#5d8c51"
-          rough={0.9}
-        />
-      </group>
-    ))}
-  </>
+  </mesh>
 );
 
-const Scene = () => {
-  const frame = useCurrentFrame();
-  const { fps } = useVideoConfig();
-  return (
-    <>
-      <color attach="background" args={["#dce8ee"]} />
-      <fog attach="fog" args={["#dce8ee", 8, 28]} />
-      <hemisphereLight args={["#dbeaff", "#8b7762", 1.1]} />
-      <directionalLight
-        position={[-4, 3, -5]}
-        color="#a9c6ff"
-        intensity={1.1}
-      />
-      <Suivi frame={frame} fps={fps} />
-      <Decor />
-      <Marcheur frame={frame} />
-    </>
-  );
-};
 
-export const Marche3D2 = () => {
-  const { width, height } = useVideoConfig();
-  return (
-    <ThreeCanvas
-      width={width}
-      height={height}
-      shadows="percentage"
-      camera={{ fov: 34, near: 0.1, far: 100 }}
-    >
-      <Scene />
-    </ThreeCanvas>
-  );
-};

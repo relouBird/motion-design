@@ -1,11 +1,13 @@
 {
-  "name": "marche-remotion",
+  "name": "animation-remotion",
   "private": true,
   "scripts": {
     "studio": "remotion studio src/index.ts",
     "render": "remotion render src/index.ts Marche out/marche.mp4",
     "render:3d": "remotion render src/index.ts Marche3D out/marche3d.mp4",
-    "render:3d2": "remotion render src/index.ts Marche3D2 out/marche3d2.mp4"
+    "render:3d2": "remotion render src/index.ts Marche3D2 out/marche3d2.mp4",
+    "render:rencontre": "remotion render src/index.ts Rencontre out/rencontre.mp4",
+    "render:pick": "node scripts/render-pick.mjs"
   },
   "dependencies": {
     "@react-three/fiber": "^9.8.2",
